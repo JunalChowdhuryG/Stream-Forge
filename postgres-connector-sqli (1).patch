@@ -1,0 +1,83 @@
+diff --git a/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java b/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
+index 980c8ea..42a371f 100644
+--- a/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
++++ b/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
+@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
+ import javax.sql.DataSource;
+ import java.sql.*;
+ import java.util.*;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
+ 
+ /**
+  * Conector PostgreSQL como fuente y destino.
+@@ -40,13 +42,14 @@ public class PostgresConnector implements Connector {
+     @Override
+     public DataBatch read(ConnectorConfig config, ExecutionContext ctx) {
+         String dataset = config.getString("dataset", "postgres_result");
+-        String sql     = buildSelectQuery(config, ctx);
++        Query query   = buildSelectQuery(config, ctx);
++        String sql     = query.sql();
+ 
+         log.info("Postgres read - query={}", sql);
+         long startMs = System.currentTimeMillis();
+ 
+         try (Connection conn = dataSource.getConnection();
+-             PreparedStatement ps = conn.prepareStatement(sql);
++             PreparedStatement ps = prepare(conn, query);
+              ResultSet rs = ps.executeQuery()) {
+ 
+             ResultSetMetaData meta = rs.getMetaData();
+@@ -154,21 +157,44 @@ public class PostgresConnector implements Connector {
+     }
+ 
+     //Privados
+-    private String buildSelectQuery(ConnectorConfig config, ExecutionContext ctx) {
++    /** Consulta con los valores de los parametros :nombre ya separados (se enlazan, no se concatenan). */
++    private record Query(String sql, List<String> params) {}
++
++    private static final Pattern NAMED_PARAM = Pattern.compile("(?<![:\\w]):([A-Za-z_]\\w*)");
++
++    private PreparedStatement prepare(Connection conn, Query query) throws SQLException {
++        PreparedStatement ps = conn.prepareStatement(query.sql());
++        for (int i = 0; i < query.params().size(); i++) {
++            // Types.OTHER deja que PostgreSQL infiera el tipo (por ejemplo, date = ?)
++            ps.setObject(i + 1, query.params().get(i), Types.OTHER);
++        }
++        return ps;
++    }
++
++    private Query buildSelectQuery(ConnectorConfig config, ExecutionContext ctx) {
+         String query = config.getString("query");
+         if (query != null) {
+-            // Resolver parametros :param con el ExecutionContext
+-            String resolved = query;
+-            for (Map.Entry<String, String> param : ctx.getParameters().entrySet()) {
+-                resolved = resolved.replace(":" + param.getKey(),
+-                        "'" + param.getValue() + "'");
++            // Los parametros :nombre se enlazan con PreparedStatement para evitar inyeccion SQL
++            List<String> values = new ArrayList<>();
++            StringBuilder sql = new StringBuilder();
++            Matcher matcher = NAMED_PARAM.matcher(query);
++            while (matcher.find()) {
++                String name = matcher.group(1);
++                String value = ctx.getParameters().get(name);
++                if (value == null) {
++                    throw new IllegalArgumentException(
++                        "Falta el parametro '" + name + "' requerido por la consulta del paso");
++                }
++                values.add(value);
++                matcher.appendReplacement(sql, "?");
+             }
+-            return resolved;
++            matcher.appendTail(sql);
++            return new Query(sql.toString(), values);
+         }
+ 
+         String table   = config.getString("table");
+         String columns = config.getString("columns", "*");
+-        return "SELECT " + columns + " FROM " + table;
++        return new Query("SELECT " + columns + " FROM " + table, List.of());
+     }
+ 
+     private String buildInsertSql(String table, List<FieldDefinition> fields,

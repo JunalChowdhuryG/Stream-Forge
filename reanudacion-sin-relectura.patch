@@ -1,0 +1,42 @@
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+index 40dd896..056b2f7 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+@@ -100,11 +100,8 @@ public class StepExecutor {
+                 log.info("Paso con checkpoint - saltando: stepId={}", stepId);
+                 metrics.recordCheckpoint(pipelineId, true);
+ 
+-                // Si el paso tiene output, recuperarlo para que pasos siguientes lo usen
+-                if (step.getOutput() != null) {
+-                    recoverOutputFromCheckpoint(step, ctx);
+-                }
+-
++                // PipelineExecutor solo permite saltar un paso si ningun paso pendiente necesita su salida,
++                // asi que no hay que recuperar nada (antes se volvia a leer la fuente completa para nada).
+                 return StepExecutionResult.skipped(stepId);
+             }
+ 
+@@ -476,22 +473,4 @@ public class StepExecutor {
+      * Solo aplica a pasos SOURCE - los TRANSFORM y SINK no producen
+      * outputs que otros pasos necesiten leer del contexto.
+      */
+-    private void recoverOutputFromCheckpoint(StepDefinition step,
+-                                             ExecutionContext ctx) {
+-        if (step.getType() != StepType.SOURCE) return;
+-
+-        try {
+-            Connector connector = connectorRegistry.resolveOrThrow(step.getConnector());
+-            ConnectorConfig config = new ConnectorConfig(
+-                    step.getConnector(), step.getConfig()
+-            );
+-            DataBatch recovered = connector.read(config, ctx);
+-            ctx.setStepOutput(step.getOutput(), recovered);
+-            log.info("Output recuperado para paso SKIPPED - stepId={}, dataset={}, rows={}",
+-                    step.getId(), recovered.getDatasetName(), recovered.getRowCount());
+-        } catch (Exception e) {
+-            log.warn("No se pudo recuperar output del paso SKIPPED '{}': {}",
+-                    step.getId(), e.getMessage());
+-        }
+-    }
+ }
+\ No newline at end of file

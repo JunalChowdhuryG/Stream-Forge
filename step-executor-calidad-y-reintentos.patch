@@ -1,0 +1,97 @@
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+index de2a743..9342a15 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+@@ -17,6 +17,8 @@ import dev.streamforge.core.model.StepType;
+ import dev.streamforge.core.model.execution.ExecutionContext;
+ import dev.streamforge.core.model.execution.StepExecutionResult;
+ import dev.streamforge.quality.engine.QualityRuleEngine;
++import dev.streamforge.quality.reporter.HtmlQualityReporter;
++import java.io.IOException;
+ import dev.streamforge.quality.model.QualityReport;
+ import dev.streamforge.quality.model.QualityRule;
+ import dev.streamforge.quality.model.RuleType;
+@@ -105,6 +107,13 @@ public class StepExecutor {
+         }
+     }
+ 
++    // Configuracion opcional (ver ExecutionConfig); los valores por defecto coinciden con application.yml
++    private String qualityReportDir = "reports/quality";
++    private boolean failOnQualityBreach = true;
++
++    public void setQualityReportDir(String dir)       { this.qualityReportDir = dir; }
++    public void setFailOnQualityBreach(boolean value) { this.failOnQualityBreach = value; }
++
+     //Privados
+     private StepExecutionResult executeWithRetry(StepDefinition step,
+                                                    ExecutionContext ctx,
+@@ -132,8 +141,13 @@ public class StepExecutor {
+                 attempt++;
+                 long duration = System.currentTimeMillis() - startMs;
+ 
+-                if (attempt > retryMaxAttempts) {
+-                    log.error("Paso fallido tras {} intentos - stepId={}, error={}",
++                boolean retryable = !(e instanceof NonRetryableStepException
++                        || e instanceof IllegalArgumentException
++                        || e instanceof IllegalStateException
++                        || e instanceof UnsupportedOperationException);
++
++                if (!retryable || attempt > retryMaxAttempts) {
++                    log.error("Paso fallido tras {} intento(s) - stepId={}, error={}",
+                             attempt, step.getId(), e.getMessage());
+                     fsm.fail();
+                     metrics.recordStepExecution(pipelineId, step.getId(),
+@@ -207,6 +221,15 @@ public class StepExecutor {
+                         .sum();
+ 
+                 publishQualityMetrics(pipelineId, step.getId(), qualityReport);
++
++                writeQualityReport(qualityReport);
++                if (failOnQualityBreach && !qualityReport.passed()) {
++                    throw new NonRetryableStepException(
++                        "Calidad por debajo del umbral (" + qualityReport.getThreshold() + ") en '"
++                        + qualityReport.getDatasetName() + "': "
++                        + qualityReport.getFailingFields().size() + " campo(s) no cumplen. Ver reporte HTML en "
++                        + qualityReportDir);
++                }
+             }
+ 
+             Connector connector = connectorRegistry.resolveOrThrow(step.getConnector());
+@@ -215,6 +238,7 @@ public class StepExecutor {
+ 
+             rowsWritten  = writeResult.rowsWritten();
+             rowsRejected = writeResult.rowsRejected();
++            enforceRejectionLimit(step, writeResult, inputBatch.getRowCount());
+ 
+             String destDataset = step.getConfig().getOrDefault("table",
+                 step.getConfig().getOrDefault("topic",
+@@ -242,6 +266,29 @@ public class StepExecutor {
+     );
+     }
+ 
++    private void writeQualityReport(QualityReport report) {
++        try {
++            var path = new HtmlQualityReporter(qualityReportDir).generateReport(report);
++            log.info("Reporte de calidad generado: {}", path.toAbsolutePath());
++        } catch (IOException | RuntimeException e) {
++            log.warn("No se pudo generar el reporte de calidad: {}", e.getMessage());
++        }
++    }
++
++    /** Un paso de escritura que rechaza filas falla, salvo que config.max_rejected_ratio lo tolere. */
++    private void enforceRejectionLimit(StepDefinition step, WriteResult result, long totalRows) {
++        if (result.rowsRejected() <= 0) return;
++        double max = 0.0;
++        Object configured = step.getConfig().get("max_rejected_ratio");
++        if (configured != null) max = Double.parseDouble(configured.toString());
++        double ratio = totalRows == 0 ? 0.0 : (double) result.rowsRejected() / totalRows;
++        if (ratio > max) {
++            throw new NonRetryableStepException("El paso '" + step.getId() + "' rechazo "
++                + result.rowsRejected() + " de " + totalRows + " filas (maximo permitido: "
++                + (max * 100) + " %)");
++        }
++    }
++
+     private DataBatch applyTransform(StepDefinition step, ExecutionContext ctx,
+                                       LineageRecorder recorder) {
+         String transformType = step.getTransform();

@@ -1,0 +1,32 @@
+diff --git a/streamforge-engine/src/test/java/dev/streamforge/engine/executor/PipelineExecutorIT.java b/streamforge-engine/src/test/java/dev/streamforge/engine/executor/PipelineExecutorIT.java
+index 121eabe..ea64892 100644
+--- a/streamforge-engine/src/test/java/dev/streamforge/engine/executor/PipelineExecutorIT.java
++++ b/streamforge-engine/src/test/java/dev/streamforge/engine/executor/PipelineExecutorIT.java
+@@ -135,7 +135,7 @@ class PipelineExecutorIT {
+ 
+     @Test
+     @DisplayName("pipeline reanudado desde checkpoint salta pasos ya completados")
+-    void pipeline_reanudacion_saltaPasosConCheckpoint() throws IOException {
++    void pipeline_reanudacion_reejecutaPasosCuyaSalidaSeNecesita() throws IOException {
+         Path input  = tempDir.resolve("data.csv");
+         Path output = tempDir.resolve("data_out.csv");
+ 
+@@ -175,11 +175,14 @@ class PipelineExecutorIT {
+ 
+         PipelineExecutor.PipelineExecutionResult result = executor.execute(pipeline, ctx);
+ 
+-        // El paso read-data debe estar SKIPPED
++        // read-data tiene checkpoint, pero write-data esta pendiente y necesita su salida:
++        // los checkpoints no guardan datos, asi que read-data se vuelve a ejecutar (no se salta).
+         boolean sourceSkipped = result.stepResults().stream()
+             .anyMatch(r -> r.stepId().equals("read-data") && r.wasSkipped());
+ 
+-        assertTrue(sourceSkipped,
+-            "El paso 'read-data' debe estar SKIPPED porque tiene checkpoint");
++        assertFalse(sourceSkipped,
++            "read-data debe volver a ejecutarse porque write-data (pendiente) necesita su salida");
++        assertTrue(result.isSuccess(), "La reanudacion debe completar: " + result.errorMessage());
++        assertEquals(3, Files.readAllLines(output).size(), "cabecera + 2 filas");
+     }
+ }
+\ No newline at end of file

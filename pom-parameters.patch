@@ -1,0 +1,14 @@
+diff --git a/pom.xml b/pom.xml
+index b16d00e..28da5b2 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -159,6 +159,9 @@
+                     <configuration>
+                         <source>21</source>
+                         <target>21</target>
++                        <!-- Spring MVC necesita los nombres de parametros (@PathVariable sin nombre).
++                             spring-boot-starter-parent lo activa; este proyecto no lo usa como parent. -->
++                        <parameters>true</parameters>
+                     </configuration>
+                 </plugin>
+             </plugins>

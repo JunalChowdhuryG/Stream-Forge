@@ -1,0 +1,45 @@
+diff --git a/pom.xml b/pom.xml
+index a44d59e..e26f312 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -41,7 +41,7 @@
+         <snakeyaml.version>2.2</snakeyaml.version>
+ 
+         <!-- Testing -->
+-        <testcontainers.version>1.19.8</testcontainers.version>
++        <testcontainers.version>1.21.4</testcontainers.version>
+         <jqwik.version>1.9.0</jqwik.version>
+ 
+         <!-- Plugins -->
+@@ -50,6 +50,17 @@
+ 
+     <dependencyManagement>
+         <dependencies>
++            <!-- Testcontainers DEBE importarse ANTES que spring-boot-dependencies: si dos BOM gestionan
++                 el mismo artefacto, Maven usa el primero, y Spring Boot 3.3.0 fija Testcontainers 1.19.8
++                 (cliente Docker API 1.32, que el Docker actual de los runners de GitHub rechaza). -->
++            <dependency>
++                <groupId>org.testcontainers</groupId>
++                <artifactId>testcontainers-bom</artifactId>
++                <version>${testcontainers.version}</version>
++                <type>pom</type>
++                <scope>import</scope>
++            </dependency>
++
+             <!-- Spring Boot BOM -->
+             <dependency>
+                 <groupId>org.springframework.boot</groupId>
+@@ -113,13 +124,6 @@
+             </dependency>
+ 
+             <!-- Testcontainers BOM -->
+-            <dependency>
+-                <groupId>org.testcontainers</groupId>
+-                <artifactId>testcontainers-bom</artifactId>
+-                <version>${testcontainers.version}</version>
+-                <type>pom</type>
+-                <scope>import</scope>
+-            </dependency>
+ 
+             <!-- jqwik -->
+             <dependency>

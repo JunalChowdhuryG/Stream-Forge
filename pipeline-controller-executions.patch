@@ -1,0 +1,72 @@
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/api/controller/PipelineController.java b/streamforge-engine/src/main/java/dev/streamforge/engine/api/controller/PipelineController.java
+index 99d5f53..d23d41c 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/api/controller/PipelineController.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/api/controller/PipelineController.java
+@@ -4,6 +4,7 @@ import dev.streamforge.engine.api.dto.ExecutePipelineRequest;
+ import dev.streamforge.engine.api.dto.ExecutionResponse;
+ import dev.streamforge.core.model.PipelineDefinition;
+ import dev.streamforge.core.model.execution.ExecutionContext;
++import dev.streamforge.engine.execution.PipelineExecutionRepository;
+ import dev.streamforge.engine.executor.PipelineExecutor;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -32,15 +33,35 @@ public class PipelineController {
+ 
+     private final PipelineExecutor executor;
+     private final Map<String, PipelineDefinition> pipelineRegistry;
++    private final PipelineExecutionRepository executions;
+ 
+     // Cache en memoria de ejecuciones - en H8 esto va a PostgreSQL
+     private final ConcurrentHashMap<String, ExecutionResponse> executionCache
+             = new ConcurrentHashMap<>();
+ 
+     public PipelineController(PipelineExecutor executor,
+-                              Map<String, PipelineDefinition> pipelineRegistry) {
++                              Map<String, PipelineDefinition> pipelineRegistry,
++                              PipelineExecutionRepository executions) {
+         this.executor         = executor;
+         this.pipelineRegistry = pipelineRegistry;
++        this.executions       = executions;
++    }
++
++    /** Registra la ejecucion en PostgreSQL antes de correrla (los checkpoints la referencian por FK). */
++    private PipelineExecutor.PipelineExecutionResult runTracked(String executionId,
++                                                                PipelineDefinition pipeline,
++                                                                Map<String, String> params) {
++        executions.start(executionId, pipeline.getId(), params);
++        ExecutionContext ctx = new ExecutionContext(executionId, pipeline, params);
++        PipelineExecutor.PipelineExecutionResult result;
++        try {
++            result = executor.execute(pipeline, ctx);
++        } catch (RuntimeException e) {
++            executions.finish(executionId, "FAILED", e.getMessage());
++            throw e;
++        }
++        executions.finish(executionId, result.finalState().name(), result.errorMessage());
++        return result;
+     }
+ 
+     @PostMapping("/pipelines/{id}/execute")
+@@ -58,8 +79,7 @@ public class PipelineController {
+ 
+         log.info("Disparando pipeline={}, executionId={}", id, executionId);
+ 
+-        ExecutionContext ctx = new ExecutionContext(executionId, pipeline, params);
+-        PipelineExecutor.PipelineExecutionResult result = executor.execute(pipeline, ctx);
++        PipelineExecutor.PipelineExecutionResult result = runTracked(executionId, pipeline, params);
+ 
+         ExecutionResponse response = toResponse(result, executionId);
+         executionCache.put(executionId, response);
+@@ -79,11 +99,9 @@ public class PipelineController {
+         if (pipeline == null) return ResponseEntity.notFound().build();
+ 
+         Map<String, String> params = request != null ? request.getParameters() : Map.of();
+-        ExecutionContext ctx = new ExecutionContext(execId, pipeline, params);
+-
+         log.info("Reanudando pipeline={}, executionId={}", id, execId);
+ 
+-        PipelineExecutor.PipelineExecutionResult result = executor.execute(pipeline, ctx);
++        PipelineExecutor.PipelineExecutionResult result = runTracked(execId, pipeline, params);
+         ExecutionResponse response = toResponse(result, execId);
+         executionCache.put(execId, response);
+ 
