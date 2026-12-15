@@ -1,0 +1,80 @@
+pipeline:
+  id: orders-daily-etl
+  name: "Pipeline diario de ordenes"
+  version: "1.0.0"
+  description: "Extrae ordenes y clientes de PostgreSQL, los enriquece y los carga al warehouse"
+
+  steps:
+    - id: extract-orders
+      type: SOURCE
+      connector: postgres
+      config:
+        dataset: orders_raw
+        # :date se reemplaza con el parametro "date" enviado en la ejecucion
+        query: "SELECT id, customer_id, total_amount, status, created_at FROM demo.orders WHERE DATE(created_at) = :date"
+      output: orders_raw
+
+    - id: extract-customers
+      type: SOURCE
+      connector: postgres
+      config:
+        dataset: customers_raw
+        # alias customer_id: el JOIN usa la misma columna en ambos lados
+        query: "SELECT id AS customer_id, name, email, country FROM demo.customers"
+      output: customers_raw
+
+    - id: join-orders-customers
+      type: TRANSFORM
+      depends_on: [extract-orders, extract-customers]
+      transform: join
+      config:
+        left:  orders_raw
+        right: customers_raw
+        on:    customer_id
+        type:  INNER
+      output: orders_enriched
+
+    - id: filter-valid-orders
+      type: TRANSFORM
+      depends_on: [join-orders-customers]
+      transform: filter
+      input: orders_enriched
+      config:
+        condition: "status != 'CANCELLED' AND total_amount > 0"
+      output: orders_valid
+
+    - id: load-warehouse
+      type: SINK
+      depends_on: [filter-valid-orders]
+      connector: postgres
+      config:
+        table: demo.orders_warehouse
+        mode:  UPSERT
+        key:   id
+      input: orders_valid
+      quality:
+        threshold: 0.75   # con 0.95 el paso abortaria: 1 de 5 emails de ejemplo es invalido
+        rules:
+          - field: customer_id
+            checks:
+              - type: NOT_NULL
+          - field: total_amount
+            checks:
+              - type: NOT_NULL
+              - type: RANGE
+                min: 0.01
+                max: 999999.99
+          - field: email
+            checks:
+              - type: REGEX
+                pattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+
+    - id: load-kafka
+      type: SINK
+      depends_on: [filter-valid-orders]
+      connector: kafka
+      config:
+        topic:            orders.processed
+        partitionBy:      customer_id
+        serializationFmt: JSON
+      input: orders_valid
