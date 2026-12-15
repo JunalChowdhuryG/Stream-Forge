@@ -1,12 +1,46 @@
+# Maven / Java
 target/
 *.class
 *.jar
+*.war
+hs_err_pid*
+dependency-reduced-pom.xml
+
+# IDE
 .idea/
 *.iml
 .vscode/
+.classpath
+.project
+.settings/
+*.eclipse
+
+# Configuracion local y secretos
 application-local.yml
+application-secret.yml
+.env
+.env.*
+
+# Salidas generadas por la aplicacion y el benchmark
 reports/
-docs/benchmarks/*/
+logs/
+*.log
+
+# Archivos de trabajo que no pertenecen al proyecto
+*.patch
+*.diff
+*.orig
+*.rej
+body.json
+bench-*.md
+
+# Docker (volumenes locales)
+docker/volumes/
+
+# Sistema operativo
 .DS_Store
 Thumbs.db
-jqwik
+desktop.ini
+
+# jqwik
+.jqwik-database
