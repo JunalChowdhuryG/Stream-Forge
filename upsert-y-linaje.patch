@@ -1,0 +1,41 @@
+diff --git a/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java b/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
+index 42a371f..3b1cc0e 100644
+--- a/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
++++ b/streamforge-connectors/src/main/java/dev/streamforge/connectors/postgres/PostgresConnector.java
+@@ -117,13 +117,7 @@ public class PostgresConnector implements Connector {
+                         for (int i = 0; i < fields.size(); i++) {
+                             ps.setObject(i + 1, row.get(fields.get(i).getName()));
+                         }
+-                        // Para UPSERT los campos se repiten para el DO UPDATE SET
+-                        if ("UPSERT".equalsIgnoreCase(mode) && key != null) {
+-                            for (int i = 0; i < fields.size(); i++) {
+-                                ps.setObject(fields.size() + i + 1,
+-                                    row.get(fields.get(i).getName()));
+-                            }
+-                        }
++                        // En UPSERT, DO UPDATE usa EXCLUDED.<col>: no hay que enlazar los valores otra vez
+                         ps.addBatch();
+                         written++;
+                     } catch (SQLException e) {
+@@ -209,7 +203,7 @@ public class PostgresConnector implements Connector {
+         if ("UPSERT".equalsIgnoreCase(mode) && key != null) {
+             String updateSet = String.join(", ", fields.stream()
+                 .filter(f -> !f.getName().equals(key))
+-                .map(f -> f.getName() + " = ?")
++                .map(f -> f.getName() + " = EXCLUDED." + f.getName())
+                 .toList());
+             return base + " ON CONFLICT (" + key + ") DO UPDATE SET " + updateSet;
+         }
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/lineage/PostgresLineageRepository.java b/streamforge-engine/src/main/java/dev/streamforge/engine/lineage/PostgresLineageRepository.java
+index ecab908..0ca69b4 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/lineage/PostgresLineageRepository.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/lineage/PostgresLineageRepository.java
+@@ -37,7 +37,7 @@ public class PostgresLineageRepository implements LineageRepository {
+                 INSERT INTO lineage_nodes
+                     (execution_id, dataset_name, field_name, data_type, step_id, created_at)
+                 VALUES (?::uuid, ?, ?, ?, ?, ?)
+-                """, Statement.RETURN_GENERATED_KEYS);
++                """, new String[] {"id"});  // solo la columna id: getKey() exige una unica clave
+             ps.setString(1, node.getExecutionId());
+             ps.setString(2, node.getDatasetName());
+             ps.setString(3, node.getFieldName());

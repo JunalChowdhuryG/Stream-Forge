@@ -1,0 +1,120 @@
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/PipelineExecutor.java b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/PipelineExecutor.java
+index 3dc2537..db790d7 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/PipelineExecutor.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/PipelineExecutor.java
+@@ -8,6 +8,7 @@ import dev.streamforge.core.lineage.LineageGraph;
+ import dev.streamforge.core.lineage.LineageRepository;
+ import dev.streamforge.core.metrics.StreamForgeMetrics;
+ import dev.streamforge.core.model.PipelineDefinition;
++import dev.streamforge.core.model.StepDefinition;
+ import dev.streamforge.core.model.execution.ExecutionContext;
+ import dev.streamforge.core.model.execution.StepExecutionResult;
+ import org.slf4j.Logger;
+@@ -105,13 +106,22 @@ public class PipelineExecutor {
+             log.info("DAG construido — {} pasos en {} niveles de paralelismo",
+                     sorted.getTotalNodes(), sorted.getLevelCount());
+ 
++            // Reanudacion: solo se salta un paso con checkpoint si ningun paso pendiente necesita su salida
++            Set<String> rerun = stepsToRerun(pipeline, executionId);
++            long skippable = pipeline.getSteps().stream()
++                .filter(s -> checkpointManager.exists(executionId, s.getId()) && !rerun.contains(s.getId()))
++                .count();
++            if (skippable > 0) {
++                log.info("Reanudacion: {} paso(s) se saltan por checkpoint", skippable);
++            }
++
+             // Iniciar ejecucion
+             fsm.start();
+ 
+             // Ejecutar nivel por nivel
+             for (List<DAGNode> level : sorted.levels()) {
+                 List<StepExecutionResult> levelResults =
+-                    executeLevel(level, ctx, lineageGraph);
++                    executeLevel(level, ctx, lineageGraph, rerun);
+                 stepResults.addAll(levelResults);
+ 
+                 // Si algun paso del nivel fallo, abortar
+@@ -175,12 +185,40 @@ public class PipelineExecutor {
+     }
+ 
+     //Privados
++    /**
++     * Pasos que deben ejecutarse aunque tengan checkpoint: los que producen datos que algun paso
++     * pendiente (sin checkpoint) necesita, y sus propias dependencias. Los checkpoints guardan que
++     * paso termino, no sus datos, asi que esos pasos hay que recalcularlos.
++     */
++    private Set<String> stepsToRerun(PipelineDefinition pipeline, String executionId) {
++        Map<String, StepDefinition> byId = new HashMap<>();
++        for (StepDefinition step : pipeline.getSteps()) byId.put(step.getId(), step);
++
++        Deque<String> needed = new ArrayDeque<>();
++        for (StepDefinition step : pipeline.getSteps()) {
++            if (!checkpointManager.exists(executionId, step.getId()) && step.getDependsOn() != null) {
++                needed.addAll(step.getDependsOn());
++            }
++        }
++
++        Set<String> rerun = new HashSet<>();
++        while (!needed.isEmpty()) {
++            String id = needed.pop();
++            StepDefinition step = byId.get(id);
++            if (step == null || !rerun.add(id)) continue;
++            if (step.getDependsOn() != null) needed.addAll(step.getDependsOn());
++        }
++        return rerun;
++    }
++
+     private List<StepExecutionResult> executeLevel(List<DAGNode> level,
+                                                     ExecutionContext ctx,
+-                                                    LineageGraph lineageGraph) {
++                                                    LineageGraph lineageGraph,
++                                                    Set<String> rerun) {
+         if (level.size() == 1) {
+             // Un solo paso: ejecutar directamente sin overhead de threads
+-            return List.of(stepExecutor.execute(level.get(0).getStep(), ctx, lineageGraph));
++            StepDefinition only = level.get(0).getStep();
++            return List.of(stepExecutor.execute(only, ctx, lineageGraph, !rerun.contains(only.getId())));
+         }
+ 
+         // Multiples pasos independientes: ejecutar en paralelo con Virtual Threads
+@@ -194,7 +232,8 @@ public class PipelineExecutor {
+         List<Future<StepExecutionResult>> futures = new ArrayList<>();
+         for (DAGNode node : level) {
+             futures.add(executor.submit(() ->
+-                stepExecutor.execute(node.getStep(), ctx, lineageGraph)
++                stepExecutor.execute(node.getStep(), ctx, lineageGraph,
++                    !rerun.contains(node.getStep().getId()))
+             ));
+         }
+ 
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+index 9342a15..40dd896 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+@@ -76,6 +76,17 @@ public class StepExecutor {
+     public StepExecutionResult execute(StepDefinition step,
+                                        ExecutionContext ctx,
+                                        LineageGraph lineageGraph) {
++        return execute(step, ctx, lineageGraph, true);
++    }
++
++    /**
++     * @param allowSkip si es false, el paso se ejecuta aunque tenga checkpoint: en una reanudacion,
++     *                  un paso pendiente necesita su salida y los checkpoints no guardan datos.
++     */
++    public StepExecutionResult execute(StepDefinition step,
++                                       ExecutionContext ctx,
++                                       LineageGraph lineageGraph,
++                                       boolean allowSkip) {
+         String executionId = ctx.getExecutionId();
+         String stepId      = step.getId();
+         String pipelineId  = ctx.getPipeline().getId();
+@@ -85,7 +96,7 @@ public class StepExecutor {
+         MDC.put("stepId",      stepId);
+ 
+         try {
+-            if (checkpointManager.exists(executionId, stepId)) {
++            if (allowSkip && checkpointManager.exists(executionId, stepId)) {
+                 log.info("Paso con checkpoint - saltando: stepId={}", stepId);
+                 metrics.recordCheckpoint(pipelineId, true);
+ 

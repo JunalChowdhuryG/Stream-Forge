@@ -1,0 +1,35 @@
+diff --git a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+index 01e3558..de2a743 100644
+--- a/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
++++ b/streamforge-engine/src/main/java/dev/streamforge/engine/executor/StepExecutor.java
+@@ -253,12 +253,24 @@ public class StepExecutor {
+                 .orElseThrow(() -> new IllegalStateException(
+                     "No hay input para el transform filter en paso: " + step.getId()));
+ 
+-            // Filter: todas las filas pasan (la condicion se aplica en el conector)
+-            // Por ahora retornamos el batch completo - la logica de filtro
+-            // se implementa en H8 con el ExpressionEvaluator
+-            recorder.recordFilter(input,
+-                buildOutputBatch(input, step.getOutput()), step.getId());
+-            return buildOutputBatch(input, step.getOutput());
++            // Filter: se evalua la condicion de config.condition fila por fila (ver RowCondition).
++            // Sin condicion, todas las filas pasan.
++            DataBatch template = buildOutputBatch(input, step.getOutput());
++            Object condition = step.getConfig() != null ? step.getConfig().get("condition") : null;
++            var kept = condition == null
++                ? input.getRows()
++                : input.getRows().stream().filter(RowCondition.parse(condition.toString())::test).toList();
++            DataBatch output = DataBatch.builder()
++                .datasetName(template.getDatasetName())
++                .schema(template.getSchema())
++                .rows(kept)
++                .sourceStepId(template.getSourceStepId())
++                .totalRowsFromSource(template.getTotalRowsFromSource())
++                .build();
++            log.info("Filter {} - {} filas de entrada, {} conservadas",
++                step.getId(), input.getRowCount(), output.getRowCount());
++            recorder.recordFilter(input, output, step.getId());
++            return output;
+ 
+         } else if ("join".equalsIgnoreCase(transformType)) {
+             Map<String, Object> config = step.getConfig();
