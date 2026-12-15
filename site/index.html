@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StreamForge: ejecuta, falla y reanuda un pipeline</title>
+<meta name="description" content="Demo interactiva de StreamForge: DAG por niveles, fallas, reanudación desde checkpoints y puerta de calidad.">
+<style>
+:root{--bg:#f6f3ee;--card:#fffdf9;--ink:#1f1b16;--mut:#625a4f;--line:#d9d0c3;--acc:#b45309;--ok:#2f7d4f;--bad:#b4231f;--run:#1d5fa8;--skip:#7a7164}
+@media(prefers-color-scheme:dark){:root{--bg:#16130f;--card:#201b16;--ink:#f1ebe2;--mut:#b3a998;--line:#3a3329;--acc:#f0a45a;--ok:#6fcf97;--bad:#ff8a80;--run:#7fb4f0;--skip:#a79d8c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:0 20px 64px}
+h1,h2{font-family:Georgia,"Times New Roman",serif;line-height:1.15;margin:0}
+h1{font-size:clamp(2rem,5vw,3rem);max-width:19ch;padding-top:48px}
+h2{font-size:1.6rem;margin:52px 0 8px}
+p{max-width:68ch;margin:.6em 0}
+.lead{font-size:1.12rem;color:var(--mut)}
+a{color:var(--acc)}nav a{margin-right:18px;font-weight:600}
+code{font:.9em ui-monospace,Menlo,Consolas,monospace;background:var(--card);border:1px solid var(--line);padding:1px 5px;border-radius:4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button,select,input{font:inherit;color:inherit}
+button{background:var(--ink);color:var(--bg);border:0;border-radius:6px;padding:8px 14px;cursor:pointer;font-weight:600}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.45;cursor:default}
+select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#dag{display:grid;gap:14px;margin:16px 0;overflow-x:auto}
+.lvl h3{margin:0 0 6px;font-size:.8rem;font-weight:600;color:var(--mut)}
+.n{border:2px solid var(--line);border-radius:8px;padding:6px 9px;margin-bottom:6px;font-size:.83rem;background:var(--bg);transition:border-color .25s,background .25s}
+.n b{display:block;font-weight:600}.n small{color:var(--mut)}
+.n.RUNNING{border-color:var(--run)}.n.COMPLETED{border-color:var(--ok)}.n.FAILED{border-color:var(--bad)}.n.SKIPPED{border-color:var(--skip);border-style:dashed}
+.st{font-weight:700}.RUNNING .st{color:var(--run)}.COMPLETED .st{color:var(--ok)}.FAILED .st{color:var(--bad)}.SKIPPED .st{color:var(--skip)}
+#log{margin:8px 0 0;padding:0;list-style:none;font-size:.9rem;max-height:190px;overflow:auto}
+#log li{padding:4px 0;border-top:1px solid var(--line)}
+.sum{font-weight:600;min-height:1.6em}
+table{border-collapse:collapse;width:100%;font-size:.95rem}th,td{text-align:left;border-bottom:1px solid var(--line);padding:8px 10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.two{grid-template-columns:1fr}}
+footer{margin-top:56px;color:var(--mut);font-size:.9rem}
+@media(prefers-reduced-motion:reduce){.n{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<nav style="padding-top:20px"><a href="https://github.com/JunalChowdhuryG/Stream-Forge">Código en GitHub</a><a href="https://github.com/JunalChowdhuryG/Stream-Forge#readme">README completo</a></nav>
+<h1>Un pipeline falla en el último paso. ¿Hay que repetirlo todo?</h1>
+<p class="lead">StreamForge ejecuta pipelines como un grafo, guarda un checkpoint por paso y, al reanudar, solo repite lo que hace falta. Pruébalo aquí: ejecuta, provoca una falla y reanuda.</p>
+
+<section class="card" aria-label="Simulador">
+ <div class="row">
+  <label>Pipeline <select id="pre"><option value="orders">orders-daily-etl (ejemplo del repo)</option><option value="branches">8 ramas independientes</option><option value="chain">Cadena lineal</option></select></label>
+  <label>Fallar en <select id="fail"></select></label>
+  <label id="qwrap">Umbral de calidad <input type="range" id="thr" min="50" max="100" step="5" value="75"> <b id="thrv">0.75</b></label>
+ </div>
+ <div class="row" style="margin-top:10px">
+  <button id="run">Ejecutar</button>
+  <button class="alt" id="resume" disabled>Reparar y reanudar</button>
+  <button class="alt" id="reset">Reiniciar</button>
+ </div>
+ <div id="dag" aria-live="polite"></div>
+ <p class="sum" id="sum"></p>
+ <ul id="log" aria-label="Historial"></ul>
+</section>
+
+<h2>La regla de reanudación</h2>
+<p>Los checkpoints guardan <b>qué pasos terminaron, no sus datos</b>. Por eso un paso con checkpoint solo se salta si <b>ningún paso pendiente necesita su salida</b>; si la necesita, se vuelve a ejecutar.</p>
+<div class="two">
+ <div class="card"><b>8 ramas independientes</b><p>Falla una rama: las otras siete ya terminaron y nadie necesita sus datos. Se saltan 14 de 16 pasos.</p></div>
+ <div class="card"><b>Cadena lineal</b><p>Falla el último paso, y necesita la salida de todos los anteriores: hay que recalcular todo. Funciona, pero no ahorra tiempo.</p></div>
+</div>
+
+<h2>La puerta de calidad</h2>
+<p>En los pasos de escritura, el motor evalúa las reglas <b>antes</b> de escribir. En el ejemplo, uno de los cinco correos de prueba es inválido, así que el campo <code>email</code> cumple el 80 %. Con el umbral en 0.75 el pipeline continúa; súbelo a 0.85 o más en el simulador y el paso de escritura aborta sin reintentarse.</p>
+
+<h2>Resultados medidos</h2>
+<p>Conector CSV, checkpoints en memoria, Windows 11, Core i5-12500H, Java 21. Mediana de 5 corridas.</p>
+<table>
+<tr><th>Medida</th><th>Resultado</th></tr>
+<tr><td>Throughput CSV a CSV</td><td>1.1 M filas/s con 100 000 filas; 1.4 M con 500 000</td></tr>
+<tr><td>Reanudación (8 ramas, falla una)</td><td><b>51 ms</b> frente a 327 ms desde cero (−84 %), 14 de 16 pasos saltados</td></tr>
+<tr><td>Paralelismo del DAG, 8 ramas</td><td>≈ 2.0x con 8 hilos (1.5 a 2.6x)</td></tr>
+<tr><td>Precisión de las reglas de calidad</td><td>exacta: 1 000 de 1 000 y 2 000 de 2 000 anomalías inyectadas</td></tr>
+<tr><td>Ordenar un DAG de 10 000 pasos</td><td>5 ms</td></tr>
+</table>
+
+<h2>Lo que todavía no hace</h2>
+<p>Esta página es una simulación en JavaScript de la lógica, no ejecuta el código Java. En el motor real, los datasets caben en memoria (con 1 M de filas se agota un heap de 4 GiB), solo hay transformaciones <code>filter</code> y <code>join</code>, y los checkpoints no guardan datos. La lista completa está en el <a href="https://github.com/JunalChowdhuryG/Stream-Forge#11-limitaciones-conocidas-y-próximos-pasos">README</a>.</p>
+<footer>StreamForge · Licencia MIT</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const PRE={
+ orders:{q:'load-warehouse',steps:[['extract-orders',[]],['extract-customers',[]],['join-orders-customers',['extract-orders','extract-customers']],['filter-valid-orders',['join-orders-customers']],['load-warehouse',['filter-valid-orders']],['load-kafka',['filter-valid-orders']]]},
+ branches:{steps:[...Array(8).keys()].flatMap(i=>[['read-'+i,[]],['write-'+i,['read-'+i]]])},
+ chain:{steps:[['read',[]],['filter',['read']],['write',['filter']]]}
+};
+// ---- logica pura (misma regla que PipelineExecutor.stepsToRerun) ----
+function levels(steps){const lv={};const dep=Object.fromEntries(steps);const f=id=>lv[id]??(lv[id]=dep[id].length?1+Math.max(...dep[id].map(f)):0);steps.forEach(([id])=>f(id));const out=[];steps.forEach(([id])=>(out[lv[id]]??=[]).push(id));return out}
+function stepsToRerun(steps,checks){const dep=Object.fromEntries(steps),need=[],rerun=new Set();steps.forEach(([id,d])=>{if(!checks.has(id))need.push(...d)});while(need.length){const id=need.pop();if(rerun.has(id))continue;rerun.add(id);need.push(...dep[id])}return rerun}
+// ---- interfaz ----
+let steps,lv,state,checks,running=false;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)),calm=matchMedia('(prefers-reduced-motion:reduce)').matches,T=calm?0:650;
+function log(t){const li=document.createElement('li');li.textContent=t;$('#log').prepend(li)}
+function load(){
+ const p=PRE[$('#pre').value];steps=p.steps;lv=levels(steps);state={};checks=new Set();steps.forEach(([id])=>state[id]='PENDING');
+ $('#fail').innerHTML='<option value="">(ninguno)</option>'+steps.map(([id])=>'<option>'+id+'</option>').join('');
+ $('#qwrap').style.display=p.q?'':'none';$('#resume').disabled=true;$('#log').innerHTML='';$('#sum').textContent='';draw()}
+function draw(){
+ $('#dag').style.gridTemplateColumns='repeat('+lv.length+',minmax(150px,1fr))';
+ $('#dag').innerHTML=lv.map((ids,i)=>'<div class="lvl"><h3>Nivel '+(i+1)+(ids.length>1?' · en paralelo':'')+'</h3>'+ids.map(id=>'<div class="n '+state[id]+'"><b></b><span class="st">'+state[id]+'</span>'+(checks.has(id)?' <small>· checkpoint</small>':'')+'</div>').join('')+'</div>').join('');
+ const names=[...document.querySelectorAll('.n b')];lv.flat().forEach((id,i)=>names[i].textContent=id)}
+function thr(){return $('#thr').value/100}
+async function exec(resume){
+ if(running)return;running=true;$('#run').disabled=$('#resume').disabled=true;
+ const failId=resume?'':$('#fail').value,p=PRE[$('#pre').value];
+ if(resume)$('#fail').value='';
+ const rerun=resume?stepsToRerun(steps,checks):new Set();
+ let skipped=0,ran=0;
+ if(!resume){checks=new Set();steps.forEach(([id])=>state[id]='PENDING')}
+ else steps.forEach(([id])=>{if(state[id]==='COMPLETED'||state[id]==='SKIPPED')state[id]=checks.has(id)&&!rerun.has(id)?'SKIPPED':'PENDING';else state[id]='PENDING'});
+ log(resume?'Reanudación: los pasos con checkpoint que nadie necesita se saltan':'Ejecución nueva');
+ let failed=null;
+ for(const ids of lv){
+  const todo=ids.filter(id=>!(resume&&checks.has(id)&&!rerun.has(id)));
+  ids.filter(id=>!todo.includes(id)).forEach(id=>{state[id]='SKIPPED';skipped++;});
+  todo.forEach(id=>state[id]='RUNNING');draw();await sleep(T);
+  for(const id of todo){
+   let bad=null;
+   if(id===failId)bad='falla inyectada';
+   else if(p.q===id&&thr()>0.8)bad='calidad bajo el umbral: email cumple 0.80 y el umbral es '+thr().toFixed(2);
+   if(bad){state[id]='FAILED';failed=id;log(id+' falló: '+bad+(bad.startsWith('calidad')?' (no se reintenta)':''))}
+   else{state[id]='COMPLETED';checks.add(id);ran++}
+  }
+  draw();if(failed)break;await sleep(T/2);
+ }
+ const total=steps.length;
+ if(failed){$('#sum').textContent='Pipeline FAILED en «'+failed+'». Quedan '+checks.size+' checkpoints.';log('Pipeline FAILED: se detiene al terminar el nivel')}
+ else $('#sum').textContent='Pipeline COMPLETED · '+ran+' paso(s) ejecutados'+(resume?', '+skipped+' de '+total+' saltados':'')+'.';
+ if(!failed&&resume)log('Reanudación terminada: '+skipped+' de '+total+' pasos saltados');
+ running=false;$('#run').disabled=false;$('#resume').disabled=!failed;
+}
+$('#run').onclick=()=>exec(false);
+$('#resume').onclick=()=>exec(true);
+$('#reset').onclick=()=>{if(!running)load()};
+$('#pre').onchange=()=>{if(!running)load()};
+$('#thr').oninput=()=>{$('#thrv').textContent=thr().toFixed(2)};
+load();
+</script>
+</body>
+</html>
